@@ -17,6 +17,13 @@
   - 推理与服务仅依赖轻量 `id2label.json`，彻底解耦训练数据集磁盘文件。
 - **生产级 HTTP API**：基于 FastAPI 提供 `/health`、`/predict`、`/predict/batch` 接口，返回 **Top-K 候选类目与 Softmax 置信度**，并附带 `Dockerfile` 与单元测试。
 
+## 技术原理与能力体现
+
+- **机器学习建模**：多分类任务建模、交叉熵与类别加权、过拟合/正则化、数据泄漏识别与分层采样、Macro/Weighted 指标选型与逐类错误分析。
+- **Transformer 与迁移学习**：理解 BERT 双向编码器与自注意力机制，实践 CLS / Mean Pooling、Dropout、冻结编码器（特征提取）与全参数微调两种策略。
+- **深度学习训练调优**：AdamW 解耦权重衰减与差分学习率、Linear Warmup、梯度裁剪、FP16/BF16 混合精度与 GradScaler 动态损失缩放、EarlyStopping、Checkpoint 断点续训、TensorBoard 训练曲线分析。
+- **工程化落地**：PyTorch Dataset/DataLoader 与自定义 `collate_fn` 动态 Padding、FastAPI 置信度推理接口、Docker 化部署与单元测试。
+
 ## 技术架构
 
 ```text
