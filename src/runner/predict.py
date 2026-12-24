@@ -1,114 +1,85 @@
-from __future__ import annotations
-
-from typing import Any
+# src/runner/predict.py
 
 import torch
+from datasets import load_from_disk
 from transformers import AutoTokenizer
 
-from configuration.config import config
+from configuration import config
 from model.classifier import BertTitleClassifier
-from preprocess.process import load_id2label
 
 
-def predict_batch(
-    texts: list[str],
-    model: torch.nn.Module,
-    tokenizer,
-    device: torch.device,
-    id2label: dict[int, str],
-    top_k: int = config.DEFAULT_TOP_K,
-) -> list[dict[str, Any]]:
-    """Predict top-k categories and calibrated softmax probabilities for a batch."""
-    if not texts:
-        return []
+def predict_batch(model, input_ids, attention_mask):
+    """
+    对一批输入进行预测，返回类别索引。
 
+    :param model: 已加载好的分类模型
+    :param input_ids: 输入 token 的 id（tensor，shape: [batch_size, seq_len]）
+    :param attention_mask: 注意力 mask（tensor，shape 同上）
+    :return: 预测的类别索引（tensor，shape: [batch_size]）
+    """
+    with torch.no_grad():  # 关闭梯度计算，加速并节省显存
+        outputs = model(input_ids, attention_mask)  # 得到 logits
+        preds = torch.argmax(outputs, dim=1)  # 每个样本取最大值索引作为预测
+    return preds
+
+
+def predict_text(text, model, tokenizer, device, label_feature):
+    """
+    对单条文本进行预测，返回类别 ID 和标签名。
+
+    :param text: 输入文本字符串
+    :param model: 已加载好的模型
+    :param tokenizer: 用于编码输入文本的 tokenizer
+    :param device: 使用的计算设备
+    :param label_feature: label 特征映射（HuggingFace 的 ClassLabel 对象）
+    :return: (类别 ID, 类别名称)
+    """
+    # 文本编码成输入格式（padding、截断等）
     encoded = tokenizer(
-        texts,
-        return_tensors="pt",
-        padding=True,
+        [text],
+        return_tensors='pt',
+        padding='max_length',
         truncation=True,
-        max_length=config.SEQ_LEN,
+        max_length=config.SEQ_LEN
     )
-    input_ids = encoded["input_ids"].to(device)
-    attention_mask = encoded["attention_mask"].to(device)
 
-    effective_k = max(1, min(top_k, len(id2label)))
-    model.eval()
-    with torch.no_grad():
-        logits = model(input_ids, attention_mask)
-        probs = torch.softmax(logits, dim=-1)
-        top_probs, top_indices = torch.topk(probs, k=effective_k, dim=-1)
+    # 将输入数据移动到计算设备
+    input_ids = encoded['input_ids'].to(device)
+    attention_mask = encoded['attention_mask'].to(device)
 
-    results: list[dict[str, Any]] = []
-    for text, row_probs, row_indices in zip(
-        texts, top_probs.cpu().tolist(), top_indices.cpu().tolist()
-    ):
-        top_k_items = [
-            {
-                "pred_id": int(idx),
-                "pred_label": id2label[int(idx)],
-                "confidence": round(float(prob), 4),
-            }
-            for prob, idx in zip(row_probs, row_indices)
-        ]
-        results.append(
-            {
-                "text": text,
-                "pred_id": top_k_items[0]["pred_id"],
-                "pred_label": top_k_items[0]["pred_label"],
-                "confidence": top_k_items[0]["confidence"],
-                "top_k": top_k_items,
-            }
-        )
-    return results
+    # 调用批量预测函数
+    preds = predict_batch(model, input_ids, attention_mask)
+
+    # 转换为类别 id 和标签名
+    pred_id = preds[0].item()
+    pred_label = label_feature.int2str(pred_id)
+
+    return pred_id, pred_label
 
 
-def predict_text(
-    text: str,
-    model: torch.nn.Module,
-    tokenizer,
-    device: torch.device,
-    id2label: dict[int, str],
-    top_k: int = config.DEFAULT_TOP_K,
-) -> dict[str, Any]:
-    return predict_batch([text], model, tokenizer, device, id2label, top_k=top_k)[0]
+def run_predict():
+    """命令行交互式预测函数，用户输入标题，输出预测分类。"""
+    # 初始化设备、模型、tokenizer、标签映射
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
-
-def load_inference_bundle(device: torch.device | None = None):
-    target_device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    id2label = load_id2label()
-    model_path = config.MODELS_DIR / config.BEST_MODEL_FILE
-    if not model_path.exists():
-        raise FileNotFoundError(
-            f"Trained model not found at {model_path}. Run `python src/main.py train` first."
-        )
-
-    model = BertTitleClassifier(num_classes=len(id2label), freeze_bert=False).to(
-        target_device
-    )
-    model.load_state_dict(
-        torch.load(model_path, map_location=target_device, weights_only=True)
-    )
+    # 加载已训练好的模型权重
+    model = BertTitleClassifier().to(device)
+    model.load_state_dict(torch.load(config.MODELS_DIR / 'model.pt', map_location=device))
     model.eval()
 
-    tokenizer = AutoTokenizer.from_pretrained(str(config.PRETRAINED_DIR))
-    return model, tokenizer, target_device, id2label
+    # 加载 tokenizer 和标签信息
+    tokenizer = AutoTokenizer.from_pretrained(str(config.PRE_TRAINED_DIR))
+    label_feature = load_from_disk(str(config.PROCESSED_DATA_DIR / 'train')).features['label']
 
-
-def run_predict() -> None:
-    model, tokenizer, device, id2label = load_inference_bundle()
+    # 命令行交互
     print("请输入商品标题（输入 q 或 quit 退出）：")
     while True:
         text = input("> ").strip()
-        if text.lower() in {"q", "quit"}:
+        if text.lower() in ['q', 'quit']:
             break
         if not text:
             continue
-        res = predict_text(text, model, tokenizer, device, id2label)
-        top_str = ", ".join(
-            f"{item['pred_label']}({item['confidence']:.2%})" for item in res["top_k"]
-        )
-        print(
-            f"预测类别: {res['pred_label']} (ID={res['pred_id']}, 置信度={res['confidence']:.2%})"
-        )
-        print(f"Top-{len(res['top_k'])}: {top_str}")
+
+        # 调用预测函数
+        pred_id, pred_label = predict_text(text, model, tokenizer, device, label_feature)
+        print(f"预测类别ID: {pred_id}，类别名称: {pred_label}")

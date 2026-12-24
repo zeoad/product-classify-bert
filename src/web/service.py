@@ -1,42 +1,37 @@
-from __future__ import annotations
+# src/web/service.py
 
-from typing import Any
+import torch
+from datasets import load_from_disk
+from transformers import AutoTokenizer
 
-from runner.predict import load_inference_bundle, predict_batch
+from configuration import config
+from model.classifier import BertTitleClassifier
+from runner.predict import predict_text
 
+# 设备初始化
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+print(f'设备：{device}')
 
-class ClassifierService:
-    """Lazy singleton wrapper around the BERT classifier for HTTP serving."""
+# 模型加载
+print('加载模型...')
+model = BertTitleClassifier().to(device)
+model.load_state_dict(torch.load(
+    config.MODELS_DIR / "model.pt",
+    map_location=device
+))
+model.eval()
+print('模型加载完成！')
 
-    def __init__(self) -> None:
-        self.model = None
-        self.tokenizer = None
-        self.device = None
-        self.id2label: dict[int, str] | None = None
+# Tokenizer加载
+print('加载 Tokenizer...')
+tokenizer = AutoTokenizer.from_pretrained(str(config.PRE_TRAINED_DIR))
+print('Tokenizer 加载完成！')
 
-    @property
-    def is_loaded(self) -> bool:
-        return self.model is not None and self.tokenizer is not None and self.id2label is not None
-
-    def load(self) -> None:
-        if self.is_loaded:
-            return
-        self.model, self.tokenizer, self.device, self.id2label = load_inference_bundle()
-
-    def predict(self, text: str, top_k: int = 3) -> dict[str, Any]:
-        return self.predict_batch([text], top_k=top_k)[0]
-
-    def predict_batch(self, texts: list[str], top_k: int = 3) -> list[dict[str, Any]]:
-        if not self.is_loaded:
-            self.load()
-        return predict_batch(
-            texts,
-            self.model,
-            self.tokenizer,
-            self.device,
-            self.id2label,
-            top_k=top_k,
-        )
+# 标签映射加载
+label_feature = load_from_disk(
+    str(config.PROCESSED_DATA_DIR / 'train')
+).features['label']
 
 
-classifier_service = ClassifierService()
+def predict_service(text):
+    return predict_text(text, model, tokenizer, device, label_feature)
